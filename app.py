@@ -4,6 +4,7 @@ import yfinance as yf
 import requests
 from datetime import datetime, timedelta, timezone
 from io import StringIO
+from html import escape
 from engine import evaluate_v21, fresh, safety, candidate
 from lab import scan, simulate
 
@@ -12,6 +13,30 @@ st.markdown("""<style>
 .block-container {max-width:1100px;padding-top:2rem}
 h1,h2,h3 {color:#b88b43}
 [data-testid="stMetric"] {border:1px solid #806538;border-radius:12px;padding:12px}
+.aurum-help-row {position:relative;margin:0 0 .45rem}
+.aurum-help {display:inline-block;vertical-align:middle}
+.aurum-help summary {
+    display:inline-flex;align-items:center;justify-content:center;
+    width:28px;height:28px;list-style:none;cursor:pointer;color:inherit
+}
+.aurum-help summary::-webkit-details-marker {display:none}
+.aurum-help-icon {
+    display:inline-grid;place-items:center;width:18px;height:18px;
+    border:1px solid #b88b43;border-radius:50%;font-size:.75rem;font-weight:700
+}
+.aurum-help summary:focus-visible {outline:2px solid #b88b43;border-radius:50%}
+.aurum-help-text {
+    display:none;position:absolute;z-index:5;top:100%;left:0;
+    width:min(100%, 28rem);padding:.65rem .8rem;box-sizing:border-box;
+    background:#272119;color:#fff4df;border:1px solid #b88b43;
+    border-radius:8px;font-size:.875rem;overflow-wrap:anywhere
+}
+.aurum-help[open] + .aurum-help-text,
+.aurum-help:has(summary:focus-visible) + .aurum-help-text {display:block}
+@media (hover:hover) and (pointer:fine) {
+    .aurum-help:hover + .aurum-help-text,
+    .aurum-help-text:hover {display:block}
+}
 @media(max-width:640px){.block-container{padding:1rem}}
 </style>""",unsafe_allow_html=True)
 st.title("AURUM | V2.1")
@@ -29,6 +54,26 @@ def realrate():
     d["DFII10"]=pd.to_numeric(d["DFII10"],errors="coerce")
     return d.dropna().tail(2)
 
+def help_row(key, label, explanation, prefix="", detail=""):
+    tooltip_id = f"aurum-help-{key}"
+    st.markdown(
+        f'<div class="aurum-help-row">{escape(prefix)}<strong>{escape(label)}</strong> '
+        f'<details class="aurum-help"><summary aria-label="Uitleg over {escape(label)}" '
+        f'aria-describedby="{tooltip_id}"><span class="aurum-help-icon" aria-hidden="true">?</span>'
+        f'</summary></details><span class="aurum-help-text" id="{tooltip_id}">'
+        f'{escape(explanation)}</span>{escape(detail)}</div>',
+        unsafe_allow_html=True,
+    )
+
+
+CHECK_HELP = {
+    "trend": "EMA50 en EMA200 zijn gemiddelden van de slotkoers over 50 en 200 koersbalken. Recente koersen tellen zwaarder mee. Bij long moet de slotkoers boven EMA50 staan en EMA50 boven EMA200. Bij short geldt de omgekeerde volgorde.",
+    "macro": "DXY meet de kracht van de Amerikaanse dollar tegenover een mandje valuta. De reële rente is hier de Amerikaanse tienjaarsrente gecorrigeerd voor verwachte inflatie. Voor long moeten beide zijn gedaald ten opzichte van de vorige meting. Voor short moeten beide zijn gestegen. Een wit rondje betekent dat minstens één meting ontbreekt.",
+    "entry": "RSI meet momentum. Breakout vereist een uitbraak van de vorige 20 candles; Pullback vereist een EMA50-test en herstel in trendrichting.",
+    "risk": "Stopafstand is 1,5 ATR. Doel is een historisch niveau of rangeprojectie. Minimaal 2R vóór kosten.",
+}
+
+help_row("timeframe", "Timeframe", "H1 = uur, H4 = vier uur, D1 = dag.")
 strategy=st.radio("Strategie",["Breakout","Pullback"],horizontal=True,help="Breakout: uitbraak vorige 20 candles. Pullback: EMA50 aanraken en in trendrichting sluiten.")
 tf=st.radio("Timeframe",["H1","H4","D1"],index=1,horizontal=True)
 auto=st.toggle("Automatisch verversen (60 seconden)",value=True)
@@ -104,7 +149,7 @@ def dashboard():
                 details=[("Trend","Koers en EMA50/200 in dezelfde richting"),("Macro",macro_detail),("Instap",f"RSI {rsi:.1f}; momentum {result['momentum']}; trigger {result['trigger']}"),("Risico/rendement",f"Doel: {result['method']}; stop: 1,5 ATR; minimaal 2R")]
                 for k,(label,detail) in zip(keys,details):
                     v=result[k]
-                    st.markdown(("⚪" if v is None else "✅" if v else "❌")+" **"+label+"** — "+detail)
+                    help_row(f"{direction}-{k}", label, CHECK_HELP[k], prefix=("⚪" if v is None else "✅" if v else "❌")+" ", detail=" — "+detail)
                 with st.expander("ⓘ Uitleg en diagnostiek"):
                     st.write(f"EMA50 {d.EMA50.iloc[-1]:.2f}; EMA200 {d.EMA200.iloc[-1]:.2f}. Long vereist koers > EMA50 > EMA200; short omgekeerd.")
                     st.write("DXY meet dollarkracht; reële rente is inflatiegecorrigeerde rente. Beide moeten de richting ondersteunen.")
