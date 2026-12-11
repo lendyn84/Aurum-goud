@@ -11,5 +11,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m py_compile app.py engine.py test_engine.py
-      - run: python -m unittest -v test_engine
+      - run: pip install -r requirements.txt
+      - run: python -m py_compile app.py engine.py lab.py test_engine.py test_lab.py
+      - run: python -m unittest -v test_engine test_lab

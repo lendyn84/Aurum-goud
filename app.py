@@ -5,9 +5,10 @@ import requests
 from datetime import datetime, timedelta, timezone
 from io import StringIO
 from html import escape
-from engine import evaluate, fresh, safety, candidate
+from engine import evaluate_v21, fresh, safety, candidate
+from lab import scan, simulate
 
-st.set_page_config(page_title="AURUM V2", layout="wide")
+st.set_page_config(page_title="AURUM V2.1", layout="wide")
 st.markdown("""<style>
 .block-container {max-width:1100px;padding-top:2rem}
 h1,h2,h3 {color:#b88b43}
@@ -38,7 +39,7 @@ h1,h2,h3 {color:#b88b43}
 }
 @media(max-width:640px){.block-container{padding:1rem}}
 </style>""",unsafe_allow_html=True)
-st.title("AURUM | V2.0")
+st.title("AURUM | V2.1")
 st.caption("Gold Trading Intelligence • onderzoek • GC=F goudfutures, geen XAU/USD brokerfeed")
 @st.cache_data(ttl=60)
 def prices(symbol,period,interval):
@@ -68,17 +69,17 @@ def help_row(key, label, explanation, prefix="", detail=""):
 CHECK_HELP = {
     "trend": "EMA50 en EMA200 zijn gemiddelden van de slotkoers over 50 en 200 koersbalken. Recente koersen tellen zwaarder mee. Bij long moet de slotkoers boven EMA50 staan en EMA50 boven EMA200. Bij short geldt de omgekeerde volgorde.",
     "macro": "DXY meet de kracht van de Amerikaanse dollar tegenover een mandje valuta. De reële rente is hier de Amerikaanse tienjaarsrente gecorrigeerd voor verwachte inflatie. Voor long moeten beide zijn gedaald ten opzichte van de vorige meting. Voor short moeten beide zijn gestegen. Een wit rondje betekent dat minstens één meting ontbreekt.",
-    "entry": "RSI meet hoe sterk recente stijgingen zijn ten opzichte van recente dalingen, op een schaal van 0 tot 100. Long vraagt een RSI boven 50 en onder 70 én een slotkoers boven de hoogste koers van de vorige 20 balken. Short vraagt een RSI boven 30 en onder 50 én een slotkoers onder de laagste koers van die balken.",
-    "risk": "R is de afstand tussen de slotkoers en de stop. De stop ligt op 1,5 × ATR. Het doel is de hoogste koers van de vorige 60 balken bij long en de laagste bij short. Dit vinkje wordt groen als het doel in de gewenste richting minstens twee keer zo ver weg ligt als de stop, vóór kosten.",
+    "entry": "RSI meet momentum. Breakout vereist een uitbraak van de vorige 20 candles; Pullback vereist een EMA50-test en herstel in trendrichting.",
+    "risk": "Stopafstand is 1,5 ATR. Doel is een historisch niveau of rangeprojectie. Minimaal 2R vóór kosten.",
 }
 
-help_row("timeframe", "Timeframe", "De duur van één koersbalk. H1 is één uur, H4 vier uur en D1 één dag. Een gemiddelde over 50 balken beslaat daardoor een andere periode per instelling.")
-tf=st.radio("Timeframe",["H1","H4","D1"],index=1,horizontal=True,label_visibility="collapsed")
+help_row("timeframe", "Timeframe", "H1 = uur, H4 = vier uur, D1 = dag.")
+strategy=st.radio("Strategie",["Breakout","Pullback"],horizontal=True,help="Breakout: uitbraak vorige 20 candles. Pullback: EMA50 aanraken en in trendrichting sluiten.")
+tf=st.radio("Timeframe",["H1","H4","D1"],index=1,horizontal=True)
 auto=st.toggle("Automatisch verversen (60 seconden)",value=True)
 if st.button("Ververs nu"):
     st.cache_data.clear()
 with st.expander("Economisch veiligheidsfilter",expanded=True):
-    help_row("news", "Nieuwscheck", "De app gebruikt de publicatietijden die je zelf invoert. De check blokkeert het signaal als er belangrijk nieuws is binnen 30 minuten vóór of na de controle, of als je kalenderbevestiging minder dan 30 minuten geldig blijft.")
     st.markdown("Controleer zelf de kalender voor Fed, CPI, PCE en arbeidsmarktcijfers. Zonder bevestiging blijft het signaal geblokkeerd. Alle tijden in UTC.")
     st.link_button("Officiële Fed-kalender","https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm")
     st.link_button("BLS publicatiekalender","https://www.bls.gov/schedule/")
@@ -132,9 +133,7 @@ def dashboard():
         except Exception:
             pass
         st.metric("Laatste gebruikte slotkoers (USD)",f"{p:,.2f}")
-        st.caption(f"Laatste bronbar: {latest} | Signaalbar: {d.index[-1]}")
-        help_row("rsi", "RSI", "Meet de verhouding tussen recente koersstijgingen en -dalingen op een schaal van 0 tot 100. De instapcheck gebruikt het bereik 50–70 bij long en 30–50 bij short, zonder de grenswaarden.", detail=f" {rsi:.1f}")
-        help_row("atr", "ATR", "Meet hoe sterk de koers gemiddeld beweegt per balk, inclusief sprongen sinds de vorige slotkoers. De waarde is in dollars per ounce. AURUM gebruikt 1,5 keer ATR als afstand tot de stop.", detail=f" {atr:.2f}")
+        st.caption(f"Laatste bronbar: {latest} | Signaalbar: {d.index[-1]} | RSI {rsi:.1f} | ATR {atr:.2f}")
         st.line_chart(d[["Close","EMA50","EMA200"]].tail(120))
         if not data_ok: st.error("BLOCK — koersdata verouderd of tijdstempel ongeldig")
         else: st.info("Koersdata binnen ingestelde tijdslimiet; geen garantie op realtime data")
@@ -142,25 +141,64 @@ def dashboard():
         else: st.info(news_detail)
         cols=st.columns(2)
         for col,direction in zip(cols,["Long","Short"]):
-            result=evaluate(p,float(d.EMA50.iloc[-1]),float(d.EMA200.iloc[-1]),rsi,atr,float(d.High.iloc[-21:-1].max()),float(d.Low.iloc[-21:-1].min()),float(d.High.iloc[-61:-1].max()),float(d.Low.iloc[-61:-1].min()),dollar,rate,direction)
+            result=evaluate_v21(p,float(d.EMA50.iloc[-1]),float(d.EMA200.iloc[-1]),rsi,atr,float(d.High.iloc[-21:-1].max()),float(d.Low.iloc[-21:-1].min()),float(d.High.iloc[-61:-1].max()),float(d.Low.iloc[-61:-1].min()),dollar,rate,direction,strategy,float(d.Low.iloc[-1]),float(d.High.iloc[-1]),float(d.Open.iloc[-1]))
             with col:
-                direction_help = "Een trade die profiteert van een stijgende goudprijs." if direction == "Long" else "Een trade die profiteert van een dalende goudprijs."
-                help_row(f"{direction}-direction", direction.upper(), direction_help)
+                st.subheader(direction.upper())
                 keys=["trend","macro","entry","risk"]
                 st.metric("Voorwaarden",f"{sum(result[k] is True for k in keys)}/4")
-                details=[("Trend","Koers en EMA50/200 in dezelfde richting"),("Macro",macro_detail),("Instap",f"RSI {rsi:.1f}; uitbraak vorige 20 bars"),("Risico/rendement","Doel: uiterste koers vorige 60 bars; stop: 1,5 ATR; minimaal 2R")]
+                details=[("Trend","Koers en EMA50/200 in dezelfde richting"),("Macro",macro_detail),("Instap",f"RSI {rsi:.1f}; momentum {result['momentum']}; trigger {result['trigger']}"),("Risico/rendement",f"Doel: {result['method']}; stop: 1,5 ATR; minimaal 2R")]
                 for k,(label,detail) in zip(keys,details):
                     v=result[k]
-                    status = "⚪" if v is None else "✅" if v else "❌"
-                    help_row(f"{direction}-{k}", label, CHECK_HELP[k], prefix=f"{status} ", detail=f" — {detail}")
-                help_row(f"{direction}-stop", "Stop", "Het berekende uitstapniveau als de koers tegen de gekozen richting in beweegt. Bij een echte order kan de uitvoeringsprijs afwijken.", detail=f" {result['stop']:.2f}")
-                help_row(f"{direction}-target", "Doel", "Een historisch koersniveau waar de app de mogelijke winst mee berekent. Het is het hoogste of laagste punt van de vorige 60 koersbalken.", detail=f" {result['target']:.2f}")
-                if result["ratio"] is not None:
-                    help_row(f"{direction}-ratio", "R/R", "Verhouding tussen de afstand tot het koersdoel en de afstand tot de stop. Bij 2,00 ligt het doel in de gekozen richting twee keer zo ver weg als de stop. Het getal zegt niets over de kans dat het doel wordt geraakt.", detail=f" {result['ratio']:.2f}")
+                    help_row(f"{direction}-{k}", label, CHECK_HELP[k], prefix=("⚪" if v is None else "✅" if v else "❌")+" ", detail=" — "+detail)
+                with st.expander("ⓘ Uitleg en diagnostiek"):
+                    st.write(f"EMA50 {d.EMA50.iloc[-1]:.2f}; EMA200 {d.EMA200.iloc[-1]:.2f}. Long vereist koers > EMA50 > EMA200; short omgekeerd.")
+                    st.write("DXY meet dollarkracht; reële rente is inflatiegecorrigeerde rente. Beide moeten de richting ondersteunen.")
+                    st.write("RSI meet momentum (0–100); ATR meet koersbeweging, niet richting. Breakout vereist een uitbraak; pullback een EMA50-test met herstel.")
+                    st.write("Rangeprojectie = uitbraakniveau plus/min de breedte van de vorige 20 candles. Geen voorspelling. R/R vergelijkt afstand tot doel en stop.")
+                    st.write(f"Uitbraakgrenzen: {d.Low.iloc[-21:-1].min():.2f} / {d.High.iloc[-21:-1].max():.2f}")
+                st.write(f"Stop: {result['stop']:.2f} | Doel: {result['target']:.2f}")
+                if result["ratio"] is not None: st.write(f"R/R: {result['ratio']:.2f}")
                 if not data_ok or not news_ok: st.error("BLOCK")
                 elif candidate(result,data_ok,news_ok): st.success("Onderzoekskandidaat — handmatige controle")
                 else: st.warning("WAIT")
-        st.caption("Koersdoelen zijn historische niveaus, geen voorspellingen. Geen orders, geen bewezen rendement. Controleer brokerkoers, spreads en nieuws.")
+        st.caption("Koersdoelen zijn historische niveaus of rangeprojecties, geen voorspellingen. Geen orders, geen bewezen rendement. Controleer brokerkoers, spreads en nieuws.")
     except Exception as e:
         st.error(f"BLOCK — geen betrouwbaar signaal: {e}")
 dashboard()
+
+st.divider()
+st.header("Strategy Lab")
+st.caption("Technische backtest: historische macropublicatietijden en nieuws ontbreken. Geen volledige 4/4-backtest; macro blijft onbekend. Geen live orders.")
+lab_tf=st.selectbox("Historisch timeframe",["H1","H4","D1"],index=1)
+lab_strategy=st.selectbox("Teststrategie",["Breakout","Pullback"])
+cost=st.number_input("Totale geschatte kosten per ounce (USD)",min_value=0.0,value=0.5,step=0.1)
+if st.button("Voer historische test uit"):
+    try:
+        hist=prices("GC=F","2y" if lab_tf=="D1" else "60d","1d" if lab_tf=="D1" else "1h").copy()
+        hist.index=hist.index.tz_convert("UTC")
+        if lab_tf=="H4":
+            hist=hist.resample("4h").agg({"Open":"first","High":"max","Low":"min","Close":"last"}).dropna()
+        hist=hist.iloc[:-1]
+        sig=scan(hist,lab_strategy)
+        if sig.empty: raise ValueError("Onvoldoende historie")
+        trades=simulate(hist,sig,cost)
+        st.session_state.lab_result=(sig,trades,lab_tf,lab_strategy,cost)
+    except Exception as e:
+        st.error(f"Backtest mislukt: {e}")
+if "lab_result" in st.session_state:
+    sig,trades,lt,ls,lc=st.session_state.lab_result
+    st.caption(f"Resultaat: {lt} / {ls} / kosten USD {lc:.2f}. Volgende candle-open; maximaal 20 candles; één positie; stop eerst bij dubbel geraakt niveau.")
+    st.write(f"Periode: {sig.time.min()} — {sig.time.max()}")
+    st.bar_chart(pd.Series({k:100*sig[k].eq(True).mean() for k in ["trend","entry","risk","technical"]},name="Percentage"))
+    st.info("Macro: onbekend; volledige signalen niet beoordeelbaar.")
+    st.metric("Technische kandidaten",int(sig.technical.sum()))
+    st.metric("Afgesloten simulaties",len(trades))
+    if not trades.empty:
+        st.metric("Netto resultaat (R)",f"{trades.R.sum():.2f}")
+        st.metric("Winnende simulaties",f"{100*(trades.R>0).mean():.1f}%")
+        st.line_chart(trades.set_index("exit_time").R.cumsum())
+        st.dataframe(trades,use_container_width=True)
+    st.subheader("Historische signalen")
+    st.dataframe(sig.tail(200),use_container_width=True)
+    st.download_button("Download volledige signaalhistorie",sig.to_csv(index=False),"aurum-signalen.csv","text/csv")
+    st.caption("Historisch gereconstrueerd, niet permanent opgeslagen. Futures-roll, slippage en kalender ontbreken; geen bewijs van rendement.")
